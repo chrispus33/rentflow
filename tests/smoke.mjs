@@ -133,7 +133,14 @@ assert.equal(
 )
 sub = (await landlord.load()).body.subscription
 assert.ok(sub.active && sub.paidUntil > date)
-ok('approving a payment turns access on, once')
+const paidUntil = sub.paidUntil
+sub = (await landlord.must('subscribe', { plan: 'Daily', ref: 'TESTPAY002' })).subscription
+assert.equal(sub.payments.find((p) => p.ref === 'TESTPAY002').amount, 100)
+o1 = (await operator.load()).body
+await operator.must('confirmPayment', { id: o1.pendingPayments[0].id, decision: 'Approved' })
+sub = (await landlord.load()).body.subscription
+assert.equal(Date.parse(sub.paidUntil) - Date.parse(paidUntil), 86400000)
+ok('approving a payment turns access on once, and a daily payment adds one day')
 
 await landlord.must('Add property', { name: 'Sunrise', city: 'Nairobi', code: 'SUN' })
 let d = await landlord.must('Add property', { name: 'Palm', city: 'Mombasa', code: 'PAL' })

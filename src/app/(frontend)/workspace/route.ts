@@ -171,7 +171,7 @@ export async function POST(req: Request) {
         if (!owner || operator) throw new Invalid('This account does not need a subscription.')
         const { plan, ref } = z
           .object({
-            plan: z.enum(['Monthly', 'Weekly']),
+            plan: z.enum(['Monthly', 'Weekly', 'Daily']),
             ref: z
               .string()
               .trim()
