@@ -11,7 +11,7 @@ Built with Next.js, Payload CMS and Tailwind CSS.
 - **Move-outs** settle arrears, water, electricity and repairs against the deposit held.
 - **Caretakers** see contacts and payment status for one property, never amounts, and send requests to the landlord.
 - **Late rent** can be recorded against an earlier month, with the date it was actually paid.
-- **Subscriptions** cost landlords KSh 2,500 a month or KSh 750 a week. Without one, records can be viewed and exported but not changed.
+- **Subscriptions** cost landlords KSh 2,500 a month, KSh 750 a week or KSh 100 a day. Without one, records can be viewed and exported but not changed.
 - **The site owner** confirms subscription payments and can sign out or block landlords from the Accounts page.
 - **Demo dashboard** with sample data, no account needed.
 

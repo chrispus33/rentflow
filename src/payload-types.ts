@@ -266,7 +266,7 @@ export interface CaretakerRequest {
 export interface SubscriptionPayment {
   id: string;
   landlord: string | User;
-  plan: 'Monthly' | 'Weekly';
+  plan: 'Monthly' | 'Weekly' | 'Daily';
   amount: number;
   ref: string;
   decision?: ('Pending' | 'Approved' | 'Declined') | null;

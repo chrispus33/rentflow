@@ -8,7 +8,7 @@ export const Subscriptions: CollectionConfig = {
   access: { create: never, read: never, update: never, delete: never },
   fields: [
     { name: 'landlord', type: 'relationship', relationTo: 'users', required: true, index: true },
-    { name: 'plan', type: 'select', options: ['Monthly', 'Weekly'], required: true },
+    { name: 'plan', type: 'select', options: ['Monthly', 'Weekly', 'Daily'], required: true },
     { name: 'amount', type: 'number', required: true },
     { name: 'ref', type: 'text', required: true, unique: true },
     {
