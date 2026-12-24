@@ -56,7 +56,10 @@ export type DepositReceipt = {
   amount: number
   method: string
   ref: string
+  /** Rent month as YYYY-MM. Older receipts have none and count towards the month of `date`. */
+  month?: string
 }
+export type RentReceipt = DepositReceipt & { m: number }
 export function depositAccount(house: House, id: number, receipts: DepositReceipt[]) {
   const required = house.depositRequired ?? house.rent
   const received = receipts.reduce(

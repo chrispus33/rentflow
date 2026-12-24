@@ -8,9 +8,30 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - database: sqlite
+            url: file:./ci.db
+          - database: postgres
+            url: postgresql://postgres:postgres@localhost:5432/postgres
+    name: ${{ matrix.database }}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
     env:
       PAYLOAD_SECRET: ci-only-not-a-real-secret
-      DATABASE_URL: file:./ci.db
+      DATABASE_URL: ${{ matrix.url }}
+      SIGNUP_CODE: ci-only-invitation-code
+      OWNER_EMAIL: owner@example.test
+      OWNER_CODE: ci-only-owner-setup-code
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: 2525
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,7 +41,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run migrate
       - run: npm run build
       - name: End-to-end check
         run: |

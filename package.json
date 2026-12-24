@@ -14,15 +14,14 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:e2e": "node tests/smoke.mjs",
-    "generate:importmap": "payload generate:importmap",
     "generate:types": "payload generate:types",
     "payload": "payload"
   },
   "dependencies": {
     "@payloadcms/db-postgres": "4.0.0-beta.12",
     "@payloadcms/db-sqlite": "4.0.0-beta.12",
+    "@payloadcms/email-nodemailer": "4.0.0-beta.12",
     "@payloadcms/next": "4.0.0-beta.12",
-    "@payloadcms/translations": "4.0.0-beta.12",
     "@payloadcms/ui": "4.0.0-beta.12",
     "graphql": "^16.8.1",
     "lucide-react": "1.96.0",
