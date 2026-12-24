@@ -17,13 +17,27 @@ async function request(action: string, fields: Record<string, unknown> = {}) {
 export default function Home() {
   const [data, setData] = useState<Workspace | null>(null)
   const [demo, setDemo] = useState(false)
-  const [signup, setSignup] = useState(false)
+  const [mode, setMode] = useState<'signin' | 'signup' | 'forgot' | 'reset'>('signin')
+  const [resetToken, setResetToken] = useState('')
   const [visible, setVisible] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(true)
-  const [help, setHelp] = useState(false)
+  const [notice, setNotice] = useState('')
+  const signup = mode === 'signup'
+  function switchTo(next: typeof mode) {
+    setMode(next)
+    setError('')
+    setNotice('')
+    setVisible(false)
+  }
   useEffect(() => {
     let active = true
+    const token = new URLSearchParams(location.hash.slice(1)).get('reset')
+    if (token) {
+      setResetToken(token)
+      setMode('reset')
+      history.replaceState(null, '', location.pathname)
+    }
     request('load')
       .then((d) => {
         if (active) setData(d)
@@ -53,19 +67,26 @@ export default function Home() {
       clearInterval(timer)
     }
   }, [data?.actor])
-  async function login(e: FormEvent<HTMLFormElement>) {
+  async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     setBusy(true)
     setError('')
     try {
+      const fields = Object.fromEntries(new FormData(e.currentTarget))
+      if (mode === 'forgot') {
+        await request('forgot', fields)
+        setNotice(
+          'If that email has an account, a reset link is on its way. It works for one hour.',
+        )
+        return
+      }
       const d = await request(
-        signup ? 'register' : 'login',
-        Object.fromEntries(new FormData(e.currentTarget)),
+        { signin: 'login', signup: 'register', reset: 'reset' }[mode],
+        mode === 'reset' ? { ...fields, token: resetToken } : fields,
       )
       if (!d) throw Error('Unable to sign in.')
       setData(d)
-      setSignup(false)
-      setVisible(false)
+      switchTo('signin')
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -107,7 +128,7 @@ export default function Home() {
     setData(null)
     setDemo(false)
   }
-  if (data || demo)
+  if ((data || demo) && mode !== 'reset')
     return (
       <>
         {error && (
@@ -147,7 +168,7 @@ export default function Home() {
       </section>
       <div className="flex items-center justify-center px-3 py-8 md:px-10">
         <form
-          onSubmit={login}
+          onSubmit={submit}
           className="grid w-full max-w-[400px] max-h-none gap-5 overflow-visible border-none p-0 shadow-none"
         >
           <div className="brand mx-0 mb-6">
@@ -159,77 +180,98 @@ export default function Home() {
           </div>
           <div className="mb-2">
             <h1 className="text-[34px] font-semibold tracking-[-1.4px]">
-              {signup ? 'Create landlord account' : 'Welcome back'}
+              {
+                {
+                  signin: 'Welcome back',
+                  signup: 'Create landlord account',
+                  forgot: 'Reset your password',
+                  reset: 'Choose a new password',
+                }[mode]
+              }
             </h1>
             <p className="mt-2 mb-0 text-[15px] text-slate-500">
-              {signup
-                ? 'Start a new, private rental workspace.'
-                : 'Sign in to your RentFlow account.'}
+              {
+                {
+                  signin: 'Sign in to your RentFlow account.',
+                  signup: 'You need an invitation code to join.',
+                  forgot: 'We will email you a link to choose a new one.',
+                  reset: 'This signs you out everywhere else.',
+                }[mode]
+              }
             </p>
           </div>
           {signup && (
-            <label>
-              Full name
-              <input name="name" required autoComplete="name" className="mt-2 h-12" />
+            <>
+              <label>
+                Full name
+                <input name="name" required autoComplete="name" className="mt-2 h-12" />
+              </label>
+              <label>
+                Invitation code
+                <input name="code" required autoComplete="off" className="mt-2 h-12" />
+              </label>
+            </>
+          )}
+          {mode !== 'reset' && (
+            <label className="text-sm">
+              Email address
+              <div className="relative">
+                <Mail className="absolute top-4 left-4 text-slate-400" />
+                <input
+                  className="mt-2 h-12 rounded-xl pl-11 text-sm font-normal"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  name="email"
+                  placeholder="you@example.com"
+                />
+              </div>
             </label>
           )}
-          <label className="text-sm">
-            Email address
-            <div className="relative">
-              <Mail className="absolute top-4 left-4 text-slate-400" />
-              <input
-                className="mt-2 h-12 rounded-xl pl-11 text-sm font-normal"
-                type="email"
-                autoComplete="email"
-                required
-                name="email"
-                placeholder="you@example.com"
-              />
-            </div>
-          </label>
-          <div>
-            <div className="flex items-center justify-between">
-              <label className="text-sm" htmlFor="password">
-                Password
-              </label>
-              {!signup && (
+          {mode !== 'forgot' && (
+            <div>
+              <div className="flex items-center justify-between">
+                <label className="text-sm" htmlFor="password">
+                  Password
+                </label>
+                {mode === 'signin' && (
+                  <button
+                    className="h-auto border-0 p-0 text-teal-700"
+                    type="button"
+                    onClick={() => switchTo('forgot')}
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <LockKeyhole className="absolute top-4 left-4 text-slate-400" />
+                <input
+                  id="password"
+                  name="password"
+                  autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                  type={visible ? 'text' : 'password'}
+                  required
+                  minLength={10}
+                  maxLength={128}
+                  placeholder={mode === 'signin' ? 'Enter your password' : 'At least 10 characters'}
+                  className="mt-2 h-12 rounded-xl px-11 text-sm font-normal"
+                />
                 <button
-                  className="h-auto border-0 p-0 text-teal-700"
+                  aria-label={visible ? 'Hide password' : 'Show password'}
+                  className="absolute right-1 top-1 border-none text-slate-500"
                   type="button"
-                  onClick={() => setHelp(!help)}
+                  onClick={() => setVisible(!visible)}
                 >
-                  Forgot password?
+                  {visible ? <EyeOff /> : <Eye />}
                 </button>
-              )}
+              </div>
             </div>
-            <div className="relative">
-              <LockKeyhole className="absolute top-4 left-4 text-slate-400" />
-              <input
-                id="password"
-                name="password"
-                autoComplete={signup ? 'new-password' : 'current-password'}
-                type={visible ? 'text' : 'password'}
-                required
-                minLength={10}
-                maxLength={128}
-                placeholder={signup ? 'At least 10 characters' : 'Enter your password'}
-                className="mt-2 h-12 rounded-xl px-11 text-sm font-normal"
-              />
-              <button
-                aria-label={visible ? 'Hide password' : 'Show password'}
-                className="absolute right-1 top-1 border-none text-slate-500"
-                type="button"
-                onClick={() => setVisible(!visible)}
-              >
-                {visible ? <EyeOff /> : <Eye />}
-              </button>
+          )}
+          {notice && (
+            <div role="status" className="text-teal-700">
+              {notice}
             </div>
-          </div>
-          {help && !signup && (
-            <em>
-              Caretakers can request a new password from their landlord. Email recovery isn’t
-              configured for landlords.
-            </em>
           )}
           {error && (
             <div role="alert" className="text-red-700">
@@ -237,20 +279,24 @@ export default function Home() {
             </div>
           )}
           <button className="primary mt-1 h-12 text-[15px]" disabled={busy}>
-            {signup ? 'Create account' : 'Sign in'} <ArrowRight />
+            {
+              {
+                signin: 'Sign in',
+                signup: 'Create account',
+                forgot: 'Send reset link',
+                reset: 'Save new password',
+              }[mode]
+            }{' '}
+            <ArrowRight />
           </button>
           <div className="flex items-center justify-center gap-1 text-slate-500">
-            {signup ? 'Already registered?' : 'New to RentFlow?'}
+            {mode === 'signin' ? 'Have an invitation code?' : 'Already registered?'}
             <button
               type="button"
               className="h-auto border-0 px-1 text-sm text-teal-700"
-              onClick={() => {
-                setSignup(!signup)
-                setError('')
-                setHelp(false)
-              }}
+              onClick={() => switchTo(mode === 'signin' ? 'signup' : 'signin')}
             >
-              {signup ? 'Sign in' : 'Create account'}
+              {mode === 'signin' ? 'Create account' : 'Sign in'}
             </button>
           </div>
           <div className="flex items-center gap-4 text-xs text-slate-400">

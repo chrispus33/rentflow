@@ -1,7 +1,11 @@
 import { useState } from 'react'
-import type { House, DepositReceipt } from '@/lib/tenancy'
+import type { Account, Subscription, SubscriptionPayment } from '@/lib/subscription'
+import type { House, DepositReceipt, RentReceipt } from '@/lib/tenancy'
 type Staff = { name: string; email: string; id: string; assignment: string; disabled: boolean }
 export type Workspace = {
+  subscription?: Subscription
+  accounts?: Account[]
+  pendingPayments?: (SubscriptionPayment & { account: string })[]
   actor: string
   assignment?: string
   activity: { id: string; date: string; kind: string; property: string; house: string }[]
@@ -10,7 +14,7 @@ export type Workspace = {
   properties: { id: string; name: string; code: string; city: string }[]
   units: House[]
   deposits: DepositReceipt[]
-  logs: (DepositReceipt & { day: number; m: number })[]
+  logs: RentReceipt[]
   revision: number
   due: number
   staff: Staff[]

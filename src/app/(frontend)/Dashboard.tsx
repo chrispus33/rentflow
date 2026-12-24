@@ -9,8 +9,10 @@ import {
   type House,
   type Settlement,
 } from '@/lib/tenancy'
+import Accounts from './Accounts'
 import Deposits from './Deposits'
 import Overview from './Overview'
+import Subscription from './Subscription'
 import Tenancies from './Tenancies'
 import TenantDetails from './TenantDetails'
 import Team, { type Workspace, type Save } from './Team'
@@ -39,6 +41,7 @@ import {
   ArrowUpRight,
   UserRoundCog,
   LogOut,
+  ShieldCheck,
 } from 'lucide-react'
 import { dateString, first, label, month, now, today } from '@/lib/dates'
 import { houses, payments, properties, sampleDeposits } from '@/lib/demo-data'
@@ -55,6 +58,7 @@ const nav = [
   'Move In & Move Out',
   'Deposits',
   'Team',
+  'Accounts',
 ]
 const Page = {
   Dashboard: 0,
@@ -67,6 +71,7 @@ const Page = {
   Tenancies: 7,
   Deposits: 8,
   Team: 9,
+  Accounts: 10,
 } as const
 const icons = [
   LayoutDashboard,
@@ -79,6 +84,7 @@ const icons = [
   DoorOpen,
   Vault,
   UserRoundCog,
+  ShieldCheck,
 ]
 const blank: Settlement = {
   date: today,
@@ -210,6 +216,15 @@ export default function Dashboard({
       (l) =>
         matches(all[l.id], l.ref + l.method) && (status === 'All statuses' || l.method === status),
     )
+  const isOwing = (u: (typeof list)[number]) => !!u.name && u.balance > 0 && !u.exit
+  const rentMonths = Array.from({ length: 12 }, (_, i) => -i).filter(
+    (i) => i === monthIndex || ledger(i).some(isOwing),
+  )
+  function chooseRentMonth(i: number) {
+    const debtors = ledger(i).filter(isOwing)
+    setMonthIndex(i)
+    setSelectedId((id) => (debtors.some((u) => u.id === id) ? id : (debtors[0]?.id ?? -1)))
+  }
   const depositors = tenants.filter((u) => !u.exit && u.deposit.due > 0)
   const depositRows = tenants.filter((u) => matches(u))
   const depositForm = modal === 'Record deposit'
@@ -236,6 +251,11 @@ export default function Dashboard({
     if (title === 'Move out')
       setDraft({ ...blank, deposit: all[i].deposit.received, arrears: arrears(i) })
     setSelectedId(i)
+    if (title === 'Record payment' && i < 0) {
+      // Nobody owes this month, so open the latest month with rent still due.
+      const late = rentMonths.find((m) => ledger(m).some(isOwing))
+      if (late !== undefined) chooseRentMonth(late)
+    }
     setError('')
     setModal(title)
   }
@@ -252,12 +272,8 @@ export default function Dashboard({
         id: modal === 'Add tenant' ? +v('house') : selectedId,
         property,
         code,
-        date:
-          modal === 'Record payment'
-            ? dateString(new Date(now.getFullYear(), now.getMonth() + monthIndex, +v('day')))
-            : modal === 'Add house'
-              ? dateString(month(monthIndex))
-              : v('date'),
+        date: modal === 'Add house' ? dateString(month(monthIndex)) : v('date'),
+        month: dateString(month(monthIndex)).slice(0, 7),
         ...(modal === 'Move out'
           ? {
               arrears: draft.arrears,
@@ -351,7 +367,7 @@ export default function Dashboard({
           ref,
           method: v('method'),
           amount: +v('amount'),
-          day: +v('day'),
+          date: v('date'),
         },
         ...logs,
       ])
@@ -385,14 +401,24 @@ export default function Dashboard({
     csv(
       payment
         ? [
-            ['Tenant', 'House', 'Tenancy reference', 'Method', 'Transaction', 'Date', 'KES'],
+            [
+              'Tenant',
+              'House',
+              'Tenancy reference',
+              'Method',
+              'Transaction',
+              'Rent month',
+              'Paid on',
+              'KES',
+            ],
             ...history.map((l) => [
               all[l.id].name,
               all[l.id].code,
               all[l.id].reference,
               l.method,
               l.ref,
-              l.day + ' ' + label(monthIndex),
+              label(l.m),
+              l.date,
               l.amount,
             ]),
           ]
@@ -434,7 +460,19 @@ export default function Dashboard({
           </svg>
           RentFlow
         </div>
-        {[0, 1, 2, 7, 3, 8, 4, ...(demo ? [] : [9]), 5, 6].map((i) => {
+        {[
+          0,
+          1,
+          2,
+          7,
+          3,
+          8,
+          4,
+          ...(demo ? [] : [9]),
+          ...(data?.subscription?.operator ? [10] : []),
+          5,
+          6,
+        ].map((i) => {
           const n = nav[i]
           const Icon = icons[i]
           return (
@@ -466,7 +504,7 @@ export default function Dashboard({
             <Menu />
           </button>
           <h1>{nav[page]}</h1>
-          {page !== Page.Team && (
+          {page !== Page.Team && page !== Page.Accounts && (
             <>
               <div className="tools">
                 <label className="control">
@@ -522,6 +560,15 @@ export default function Dashboard({
             </>
           )}
         </header>
+        {data?.subscription && !data.subscription.active && page !== Page.Settings && (
+          <button className="turnover" onClick={() => go(Page.Settings)}>
+            {data.subscription.paidUntil
+              ? 'Your subscription has ended, so records cannot be changed.'
+              : 'Pay for a plan to start adding records.'}{' '}
+            View plans <ArrowRight />
+          </button>
+        )}
+        {page === Page.Accounts && data && <Accounts data={data} save={saveRemote} />}
         {page === Page.Team && data && <Team data={data} save={saveRemote} />}
         {!propertyList.length && page === Page.Dashboard && (
           <article className="mb-5">
@@ -685,9 +732,7 @@ export default function Dashboard({
                           <>
                             <td>{l.method}</td>
                             <td>{l.ref}</td>
-                            <td>
-                              {l.day} {label(monthIndex)}
-                            </td>
+                            <td>{l.date}</td>
                             <td>{money(l.amount)}</td>
                           </>
                         ) : (
@@ -773,6 +818,9 @@ export default function Dashboard({
               </select>
             </label>
           </article>
+        )}
+        {page === Page.Settings && data?.subscription && !data.subscription.operator && (
+          <Subscription details={data.subscription} save={saveRemote} />
         )}
         <footer>
           {demo ? 'Sample workspace · Changes reset on refresh' : 'Private workspace'} · Manual
@@ -981,6 +1029,21 @@ export default function Dashboard({
                 )}
                 {(depositForm || modal === 'Record payment') && unit && (
                   <>
+                    {!depositForm && (
+                      <label>
+                        Rent month
+                        <select
+                          value={monthIndex}
+                          onChange={(e) => chooseRentMonth(+e.target.value)}
+                        >
+                          {rentMonths.map((i) => (
+                            <option key={i} value={i}>
+                              {label(i)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                     <label>
                       Tenant and house
                       <select value={selectedId} onChange={(e) => setSelectedId(+e.target.value)}>
@@ -994,7 +1057,7 @@ export default function Dashboard({
                     <label>
                       Amount (KES) · Balance {num(remaining)}
                       <input
-                        key={selectedId}
+                        key={`${selectedId}:${monthIndex}`}
                         required
                         type="number"
                         step="0.01"
@@ -1016,43 +1079,17 @@ export default function Dashboard({
                       Transaction or receipt number
                       <input name="ref" required />
                     </label>
-                    {depositForm ? (
-                      <label>
-                        Deposit payment date
-                        <input
-                          name="date"
-                          type="date"
-                          min={unit.since || dateString(month(unit.start))}
-                          max={today}
-                          defaultValue={today}
-                          required
-                        />
-                      </label>
-                    ) : (
-                      <label>
-                        Day of payment in {label(monthIndex)}
-                        <input
-                          type="number"
-                          name="day"
-                          min={
-                            unit.since && monthOffset(unit.since) === monthIndex
-                              ? Number(unit.since.slice(-2))
-                              : 1
-                          }
-                          max={
-                            monthIndex
-                              ? new Date(
-                                  now.getFullYear(),
-                                  now.getMonth() + monthIndex + 1,
-                                  0,
-                                ).getDate()
-                              : now.getDate()
-                          }
-                          defaultValue={monthIndex ? 1 : now.getDate()}
-                          required
-                        />
-                      </label>
-                    )}
+                    <label>
+                      Date paid
+                      <input
+                        name="date"
+                        type="date"
+                        min={unit.since || dateString(month(unit.start))}
+                        max={today}
+                        defaultValue={today}
+                        required
+                      />
+                    </label>
                     <em>Manual entry only. No money will be transferred.</em>
                   </>
                 )}

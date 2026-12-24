@@ -1,11 +1,16 @@
 // End-to-end check of a running server: node tests/smoke.mjs http://localhost:3000
-// Creates throwaway accounts with random passwords, so use a test database.
+// Needs a new, empty database, and the server's SIGNUP_CODE, OWNER_EMAIL and OWNER_CODE here too.
+// Set SMTP_HOST=127.0.0.1 and SMTP_PORT on both to check password reset emails as well.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:net'
 
 const base = process.argv[2] ?? 'http://localhost:3000'
 const run = randomUUID().slice(0, 8)
 const date = new Date().toLocaleDateString('sv-SE', { timeZone: 'Africa/Nairobi' })
+const { SIGNUP_CODE, OWNER_EMAIL, OWNER_CODE, SMTP_HOST, SMTP_PORT } = process.env
+assert.ok(SIGNUP_CODE && OWNER_EMAIL && OWNER_CODE, 'Set SIGNUP_CODE, OWNER_EMAIL and OWNER_CODE')
+const month = date.slice(0, 7)
 let checks = 0
 const ok = (name) => console.log(`ok ${++checks} - ${name}`)
 
@@ -47,7 +52,32 @@ const person = (name) => ({
   name,
   email: `${name}-${run}@example.test`.toLowerCase(),
   password: randomUUID(),
+  code: SIGNUP_CODE,
 })
+
+/** Just enough of a mail server to receive the reset emails. */
+const inbox = []
+const mail = createServer((socket) => {
+  let body = null
+  socket.write('220 test\r\n')
+  socket.on('error', () => {})
+  socket.on('data', (chunk) => {
+    for (const line of chunk.toString().split('\r\n').slice(0, -1)) {
+      if (body === null) {
+        if (line === 'DATA') body = ''
+        socket.write(
+          line === 'DATA' ? '354 go\r\n' : line === 'QUIT' ? '221 bye\r\n' : '250 ok\r\n',
+        )
+      } else if (line === '.') {
+        inbox.push(body.replace(/=\n/g, '').replace(/=3D/g, '='))
+        body = null
+        socket.write('250 ok\r\n')
+      } else body += line + '\n'
+    }
+  })
+})
+if (SMTP_HOST) await new Promise((done) => mail.listen(Number(SMTP_PORT), SMTP_HOST, done))
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
 const landlord = client(),
   owner = person('Landlord')
@@ -56,6 +86,22 @@ ok('signed-out visitors get no data')
 assert.equal((await landlord.call('load', {}, {})).status, 403)
 ok('requests without the app header are refused')
 
+for (const code of ['', 'wrong', undefined])
+  assert.equal((await landlord.call('register', { ...owner, code })).status, 400)
+assert.equal(
+  (await landlord.call('register', { ...person('Fake'), email: OWNER_EMAIL })).status,
+  400,
+)
+ok('sign-up needs the invitation code, which cannot claim the owner account')
+
+const operator = client()
+assert.equal(
+  (await operator.call('register', { ...person('Owner'), email: OWNER_EMAIL, code: OWNER_CODE }))
+    .status,
+  200,
+  'Owner registration failed. Is the database new?',
+)
+
 const reg = await landlord.call('register', owner)
 assert.equal(reg.status, 200, JSON.stringify(reg.body))
 assert.match(reg.set, /HttpOnly/i)
@@ -63,6 +109,31 @@ ok('landlord can register and gets an HttpOnly session')
 assert.equal((await client().call('register', owner)).status, 400)
 assert.equal((await client().call('login', { ...owner, password: 'wrong-password' })).status, 400)
 ok('duplicate email and wrong password are refused')
+
+const sunrise = { name: 'Sunrise', city: 'Nairobi', code: 'SUN' }
+assert.match((await landlord.save('Add property', sunrise)).body.error, /subscription/i)
+assert.equal((await landlord.save('subscribe', { plan: 'Monthly', ref: 'x' })).status, 400)
+let sub = (await landlord.must('subscribe', { plan: 'Monthly', ref: 'TESTPAY001' })).subscription
+assert.equal(sub.payments[0].amount, 2500)
+assert.equal(sub.active, false)
+assert.equal((await landlord.save('subscribe', { plan: 'Weekly', ref: 'TESTPAY001' })).status, 400)
+ok('a landlord must subscribe first, and a payment code works only once')
+let o1 = (await operator.load()).body
+const paymentId = o1.pendingPayments[0].id
+assert.equal(
+  (await landlord.save('confirmPayment', { id: paymentId, decision: 'Approved' })).status,
+  400,
+)
+assert.ok(!('accounts' in (await landlord.load()).body))
+ok('landlords cannot approve their own payment or list accounts')
+await operator.must('confirmPayment', { id: paymentId, decision: 'Approved' })
+assert.equal(
+  (await operator.save('confirmPayment', { id: paymentId, decision: 'Approved' })).status,
+  400,
+)
+sub = (await landlord.load()).body.subscription
+assert.ok(sub.active && sub.paidUntil > date)
+ok('approving a payment turns access on, once')
 
 await landlord.must('Add property', { name: 'Sunrise', city: 'Nairobi', code: 'SUN' })
 let d = await landlord.must('Add property', { name: 'Palm', city: 'Mombasa', code: 'PAL' })
@@ -79,7 +150,7 @@ ok('properties are saved in order and codes are unique')
 await landlord.must('Add house', { property: 0, code: 'A01', rent: 10000, date })
 await landlord.must('Add house', { property: 1, code: 'P01', rent: 20000, date })
 await landlord.must('Add tenant', { id: 0, name: 'Asha', phone: '0700', since: date, required: '' })
-const pay = { id: 0, method: 'M-Pesa', date }
+const pay = { id: 0, method: 'M-Pesa', date, month }
 await landlord.must('Record payment', { ...pay, amount: 4000, ref: 'QWE1' })
 d = await landlord.must('Record deposit', { ...pay, amount: 10000, ref: 'DEP1' })
 assert.equal(d.logs[0].amount, 4000)
@@ -122,13 +193,19 @@ await landlord.must('decision', { id: d.requests[0].id, decision: 'Approved' })
 assert.equal((await caretaker.load()).body.requests[0].decision, 'Approved')
 ok('caretaker request reaches the landlord and the decision comes back')
 
-for (const path of ['users', 'properties', 'rental-events', 'caretaker-requests']) {
-  const res = await fetch(`${base}/api/${path}`, {
+for (const path of [
+  'admin',
+  'admin/create-first-user',
+  'api/users',
+  'api/graphql',
+  'api/users/me',
+]) {
+  const res = await fetch(`${base}/${path}`, {
     headers: { Authorization: `JWT ${caretaker.token()}` },
   })
-  assert.notEqual(res.status, 200, path)
+  assert.equal(res.status, 404, path)
 }
-ok('raw records are not readable through the public REST API')
+ok('there is no admin page or public API')
 
 const other = client()
 await other.call('register', person('Other'))
@@ -168,4 +245,48 @@ assert.equal((await landlord.load()).status, 401)
 assert.equal((await landlord.call('login', owner)).status, 200)
 assert.equal((await landlord.load()).body.units.length, 3)
 ok('sign out works and records are still there after signing back in')
+
+const account = (await operator.load()).body.accounts.find((a) => a.email === owner.email)
+await operator.must('account', { id: account.id, change: 'signOut' })
+assert.equal((await landlord.load()).status, 401)
+assert.equal((await landlord.call('login', owner)).status, 200)
+d = (await landlord.load()).body
+const second = person('Second')
+await landlord.must('createStaff', { ...second, assignment: d.properties[0].id })
+await caretaker.call('login', second)
+assert.equal((await caretaker.load()).status, 200)
+await operator.must('account', { id: account.id, change: 'block' })
+assert.equal((await landlord.load()).status, 401)
+assert.equal((await caretaker.load()).status, 401)
+assert.equal((await landlord.call('login', owner)).status, 400)
+await operator.must('account', { id: account.id, change: 'unblock' })
+assert.equal((await landlord.call('login', owner)).status, 200)
+ok('the owner can sign out, block and unblock a landlord and their caretakers')
+
+if (SMTP_HOST) {
+  const visitor = client()
+  const known = await visitor.call('forgot', { email: owner.email })
+  const unknown = await visitor.call('forgot', { email: `nobody-${run}@example.test` })
+  assert.deepEqual([known.status, known.body], [unknown.status, unknown.body])
+  await visitor.call('forgot', { email: second.email })
+  for (let i = 0; i < 50 && inbox.length < 2; i++) await sleep(100)
+  await visitor.call('forgot', { email: owner.email })
+  await sleep(500)
+  assert.equal(inbox.length, 2, 'one email each, none for strangers or quick repeats')
+  ok('reset emails go only to real accounts, and the reply never says which')
+  const token = inbox.find((m) => m.includes(owner.email)).match(/#reset=([0-9a-f]+)/)[1]
+  const password = randomUUID()
+  assert.equal((await visitor.call('reset', { token: 'f'.repeat(40), password })).status, 400)
+  assert.equal((await visitor.call('reset', { token, password: 'short' })).status, 400)
+  assert.equal((await visitor.call('reset', { token, password })).status, 200)
+  assert.equal((await landlord.load()).status, 401)
+  assert.equal((await client().call('reset', { token, password })).status, 400)
+  assert.equal((await client().call('login', owner)).status, 400)
+  assert.equal((await client().call('login', { ...owner, password })).status, 200)
+  const theirs = inbox.find((m) => m.includes(second.email)).match(/#reset=([0-9a-f]+)/)[1]
+  assert.equal((await caretaker.call('reset', { token: theirs, password })).status, 200)
+  assert.equal((await caretaker.load()).body.role, 'caretaker')
+  ok('a reset link works once and signs out other sessions')
+  mail.close()
+}
 console.log(`All ${checks} checks passed`)

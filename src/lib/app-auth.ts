@@ -45,6 +45,16 @@ export async function createAppAuth(collection: 'users') {
       if (!result.token) throw Error()
       store(result.token)
     },
+    async resetPassword(token: string, password: string, context: Record<string, unknown>) {
+      const result = await payload.resetPassword({
+        collection,
+        data: { token, password },
+        overrideAccess: true,
+        context,
+      })
+      if (!result.token) throw Error()
+      store(result.token)
+    },
     async logout() {
       try {
         const args = await operation()

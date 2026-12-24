@@ -1,6 +1,12 @@
+import { after } from 'next/server'
 import { createAppAuth } from '@/lib/app-auth'
-import { apply, empty, replay, command, Invalid, code, text, type Event } from '@/lib/ledger'
+import { canSignUp, emailEnabled, isOperator } from '@/lib/env'
+import { extend, isActive, plans } from '@/lib/subscription'
+import { apply, empty, replay, command, Invalid, code, text, today, type Event } from '@/lib/ledger'
 import { rentalContext } from '@/collections/Rentals'
+import { getPayload } from 'payload'
+import config from '@payload-config'
+import type { SubscriptionPayment as Payment } from '@/payload-types'
 import { z } from 'zod'
 const password = z.string().min(10).max(128),
   credentials = z.object({ email: z.email().max(200).toLowerCase(), password }),
@@ -9,6 +15,78 @@ const key = (ref: string | { id: string } | null | undefined) =>
   typeof ref === 'object' ? ref?.id : ref
 const respond = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { 'Cache-Control': 'private, no-store' } })
+async function manage(action: string, b: Record<string, unknown>, self: string) {
+  const db = await getPayload({ config }),
+    system = { overrideAccess: true, context: { ...rentalContext }, depth: 0 } as const
+  const id = text.parse(b.id)
+  if (action === 'account') {
+    const change = z.enum(['signOut', 'block', 'unblock']).parse(b.change)
+    const target = await db.findByID({ ...system, collection: 'users', id })
+    if (target.role !== 'landlord' || id === self) throw new Invalid('Choose another landlord.')
+    await db.update({
+      ...system,
+      collection: 'users',
+      id,
+      data: { sessions: [], ...(change === 'signOut' ? {} : { disabled: change === 'block' }) },
+    })
+    return
+  }
+  const decision = z.enum(['Approved', 'Declined']).parse(b.decision)
+  // Matching on Pending means a payment can only ever be counted once.
+  const { docs } = await db.update({
+    ...system,
+    collection: 'subscription-payments',
+    where: { and: [{ id: { equals: id } }, { decision: { equals: 'Pending' } }] },
+    data: { decision },
+  })
+  if (!docs[0]) throw new Invalid('This payment was already reviewed.')
+  if (decision === 'Declined') return
+  const landlord = await db.findByID({
+    ...system,
+    collection: 'users',
+    id: key(docs[0].landlord)!,
+  })
+  await db.update({
+    ...system,
+    collection: 'users',
+    id: landlord.id,
+    data: { paidUntil: extend(landlord.paidUntil, docs[0].plan, today()) },
+  })
+}
+async function accounts<T>(self: string, row: (p: Payment) => T) {
+  const db = await getPayload({ config }),
+    all = { overrideAccess: true, depth: 0, pagination: false, limit: 0 } as const
+  const landlords = (
+    await db.find({
+      ...all,
+      collection: 'users',
+      where: { and: [{ role: { equals: 'landlord' } }, { id: { not_equals: self } }] },
+      sort: 'name',
+    })
+  ).docs
+  const pending = (
+    await db.find({
+      ...all,
+      collection: 'subscription-payments',
+      where: { decision: { equals: 'Pending' } },
+      sort: 'createdAt',
+    })
+  ).docs
+  return {
+    accounts: landlords.map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      paidUntil: u.paidUntil ?? null,
+      active: isActive(u.paidUntil, today()),
+      disabled: !!u.disabled,
+    })),
+    pendingPayments: pending.map((p) => ({
+      ...row(p),
+      account: landlords.find((u) => u.id === key(p.landlord))?.name ?? 'Unknown',
+    })),
+  }
+}
 export async function POST(req: Request) {
   if (
     req.headers.get('x-rentflow') !== 'workspace' ||
@@ -25,7 +103,25 @@ export async function POST(req: Request) {
       await auth.logout()
       return respond(null)
     }
-    if (a === 'register')
+    if (a === 'forgot') {
+      const { email } = credentials.pick({ email: true }).parse(b)
+      if (!emailEnabled)
+        throw new Invalid('Password reset email is not set up. Contact whoever runs this site.')
+      // Runs after the reply, so its timing does not reveal whether the account exists.
+      after(() =>
+        db
+          .forgotPassword({ collection: 'users', data: { email }, context: { ...rentalContext } })
+          .catch((err) => db.logger.error({ err, msg: 'Password reset email failed' })),
+      )
+      return respond({ sent: true })
+    }
+    if (a === 'reset')
+      await auth.resetPassword(text.parse(b.token), password.parse(b.password), {
+        ...rentalContext,
+      })
+    if (a === 'register') {
+      if (!canSignUp(credentials.parse(b).email, b.code))
+        throw new Invalid('That invitation code is not valid.')
       await db.create({
         collection: 'users',
         data: { ...account.parse(b), role: 'landlord' },
@@ -33,6 +129,7 @@ export async function POST(req: Request) {
         overrideAccess: false,
         depth: 0,
       })
+    }
     if (a === 'login' || a === 'register') {
       const { email, password } = credentials.parse(b)
       await auth.login(email, password)
@@ -41,6 +138,14 @@ export async function POST(req: Request) {
     const user = await auth.current()
     if (!user) return respond(null, 401)
     const opts = { user, context: { ...rentalContext }, overrideAccess: false, depth: 0 } as const
+    const system = { overrideAccess: true, context: { ...rentalContext }, depth: 0 } as const
+    const payer =
+      user.role === 'caretaker'
+        ? await db.findByID({ ...system, collection: 'users', id: key(user.manager)! })
+        : user
+    if (payer.disabled) return respond(null, 401)
+    const operator = user.role === 'landlord' && isOperator(user.email),
+      active = isOperator(payer.email) || isActive(payer.paidUntil, today())
     const owner = user.role === 'landlord',
       read = { ...opts, pagination: false, limit: 0 }
     const properties = (
@@ -54,9 +159,39 @@ export async function POST(req: Request) {
       const entry = e.entry as unknown as Event
       replay(s, entry)
     }
-    if (!['login', 'register', 'load', 'refresh'].includes(a)) {
+    if (!['login', 'register', 'reset', 'load', 'refresh'].includes(a)) {
       if (b.actor !== user.id || b.scope !== key(user.assignment))
         throw new Invalid('Account or property changed. Refresh before saving.')
+      if (a === 'account' || a === 'confirmPayment') {
+        if (!operator) throw new Invalid('Only the site owner can do that.')
+        await manage(a, b, user.id)
+        return respond({ saved: true })
+      }
+      if (a === 'subscribe') {
+        if (!owner || operator) throw new Invalid('This account does not need a subscription.')
+        const { plan, ref } = z
+          .object({
+            plan: z.enum(['Monthly', 'Weekly']),
+            ref: z
+              .string()
+              .trim()
+              .toUpperCase()
+              .regex(/^[A-Z0-9]{8,15}$/),
+          })
+          .parse(b)
+        await db.create({
+          ...system,
+          collection: 'subscription-payments',
+          data: { landlord: user.id, plan, ref, amount: plans[plan].price, decision: 'Pending' },
+        })
+        return respond({ saved: true })
+      }
+      if (!active)
+        throw new Invalid(
+          owner
+            ? 'Your subscription is not active. Pay under Settings to make changes.'
+            : 'This property is not active. Contact your landlord.',
+        )
       if (!owner) {
         const u = s.units[z.number().int().nonnegative().parse(b.id)],
           kind = z.enum(['Maintenance', 'Move in', 'Move out']).parse(b.kind)
@@ -217,7 +352,40 @@ export async function POST(req: Request) {
         property: key(e.property),
         house: s.units[(e.entry as unknown as Event).id]?.no,
       }))
-    return respond({ ...common, ...s, staff, activity, revision, due: user.due ?? 5 })
+    const paymentRow = (p: Payment) => ({
+      id: p.id,
+      plan: p.plan,
+      amount: p.amount,
+      ref: p.ref,
+      decision: p.decision ?? 'Pending',
+      date: p.createdAt.slice(0, 10),
+    })
+    const payments = (
+      await db.find({
+        ...system,
+        collection: 'subscription-payments',
+        where: { landlord: { equals: user.id } },
+        sort: '-createdAt',
+        limit: 12,
+      })
+    ).docs.map(paymentRow)
+    const subscription = {
+      operator,
+      active,
+      paidUntil: user.paidUntil ?? null,
+      payTo: process.env.PAY_TO ?? '',
+      payments,
+    }
+    return respond({
+      ...common,
+      ...(operator ? await accounts(user.id, paymentRow) : {}),
+      subscription,
+      ...s,
+      staff,
+      activity,
+      revision,
+      due: user.due ?? 5,
+    })
   } catch (e) {
     return respond(
       {
@@ -226,11 +394,13 @@ export async function POST(req: Request) {
             ? e.message
             : a === 'login'
               ? 'Check your email and password or contact your landlord.'
-              : e instanceof z.ZodError
-                ? 'Check the submitted fields, dates and amounts.'
-                : a === 'register'
-                  ? 'Unable to create account. Try signing in or using another email.'
-                  : 'Unable to save or load records. Check for duplicates and refresh.',
+              : a === 'reset'
+                ? 'This reset link is invalid or has expired. Request a new one.'
+                : e instanceof z.ZodError
+                  ? 'Check the submitted fields, dates and amounts.'
+                  : a === 'register'
+                    ? 'Unable to create account. Try signing in or using another email.'
+                    : 'Unable to save or load records. Check for duplicates and refresh.',
       },
       400,
     )

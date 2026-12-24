@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { net, type House, type DepositReceipt, depositAccount } from './tenancy'
+import { net, type House, type DepositReceipt, type RentReceipt, depositAccount } from './tenancy'
 export const text = z.string().trim().min(1).max(180),
   code = text.toUpperCase().regex(/^[A-Z0-9]{1,24}$/)
 const cash = z.coerce.number().finite().min(0).max(1e10).multipleOf(0.01),
@@ -27,7 +27,11 @@ export const command = z.discriminatedUnion('action', [
     since: date,
     required: z.union([z.literal(''), cash]),
   }),
-  z.object({ action: z.literal('Record payment'), ...receipt }),
+  z.object({
+    action: z.literal('Record payment'),
+    ...receipt,
+    month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  }),
   z.object({ action: z.literal('Record deposit'), ...receipt }),
   z.object({ action: z.literal('Record notice'), id: index, date: date.nullable() }),
   z.object({ action: z.literal('Maintenance'), id: index, enabled: z.boolean() }),
@@ -55,7 +59,7 @@ export type Event = {
 export function empty() {
   return {
     units: [] as House[],
-    logs: [] as (DepositReceipt & { m: number; day: number })[],
+    logs: [] as RentReceipt[],
     deposits: [] as DepositReceipt[],
   }
 }
@@ -65,7 +69,7 @@ export function replay(s: ReturnType<typeof empty>, event: Event) {
   if (next) s.units[event.nextIndex ?? s.units.length] = { ...next, start: offset(next.since!) }
   if (receipt) {
     if (event.deposit) s.deposits.unshift(receipt)
-    else s.logs.unshift({ ...receipt, m: offset(receipt.date), day: +receipt.date.slice(-2) })
+    else s.logs.unshift({ ...receipt, m: offset(receipt.month ?? receipt.date) })
   }
 }
 export class Invalid extends Error {}
@@ -145,13 +149,16 @@ export function apply(s: ReturnType<typeof empty>, c: z.infer<typeof command>): 
       deposit = c.action === 'Record deposit'
     if ([...s.deposits, ...s.logs].some((l) => l.ref === ref))
       throw new Invalid('Receipt number already used.')
+    const month = c.action === 'Record payment' ? c.month : undefined,
+      m = offset(month ?? date)
+    if (month && (m > 0 || m < offset(u.since!)))
+      throw new Invalid('Choose a rent month between move-in and this month.')
     const due = deposit
       ? account.due
-      : u.rent -
-        s.logs.reduce((sum, l) => (l.id === id && l.m === offset(date) ? sum + l.amount : sum), 0)
+      : u.rent - s.logs.reduce((sum, l) => (l.id === id && l.m === m ? sum + l.amount : sum), 0)
     if (Math.round(amount * 100) > Math.round(due * 100))
       throw new Invalid('Amount exceeds the outstanding balance.')
-    return { id, receipt: { id, amount, date, method, ref }, deposit }
+    return { id, receipt: { id, amount, date, method, ref, month }, deposit }
   }
   throw new Invalid('Invalid tenancy change.')
 }

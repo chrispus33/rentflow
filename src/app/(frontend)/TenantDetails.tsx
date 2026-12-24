@@ -6,6 +6,7 @@ import {
   net,
   settlementLabel,
   type DepositReceipt,
+  type RentReceipt,
   type House,
   type Tenancy,
 } from '@/lib/tenancy'
@@ -13,7 +14,7 @@ import {
 type Props = {
   unit: Tenancy
   deposits: DepositReceipt[]
-  logs: (Omit<DepositReceipt, 'date'> & { m: number; day: number })[]
+  logs: RentReceipt[]
   monthIndex: number
   show: (title: string, id?: number) => void
   updateHouse: (id: number, patch: Partial<House>) => void
@@ -116,9 +117,9 @@ export default function TenantDetails({
             .map((l) => (
               <div className="heading" key={l.ref}>
                 <span>
-                  {l.day} {label(l.m)}
+                  {label(l.m)}
                   <em>
-                    {l.method} · {l.ref}
+                    Paid {l.date} · {l.method} · {l.ref}
                   </em>
                 </span>
                 {money(l.amount)}

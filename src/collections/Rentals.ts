@@ -1,3 +1,4 @@
+import { appUrl } from '@/lib/env'
 import type { Access, CollectionConfig, FieldAccess, PayloadRequest, Where } from 'payload'
 // Only our Local API handlers can attach this capability. Public REST and GraphQL
 // never return raw financial entries, including to signed-in caretakers.
@@ -48,7 +49,24 @@ const staff: Access = ({ req }) =>
     : false
 export const Users: CollectionConfig = {
   slug: 'users',
-  auth: { maxLoginAttempts: 6, lockTime: 600000, tokenExpiration: 7200 },
+  // No history: it would keep old password hashes and reset codes.
+  versions: false,
+  auth: {
+    maxLoginAttempts: 6,
+    lockTime: 600000,
+    tokenExpiration: 7200,
+    forgotPassword: {
+      expiration: 60 * 60 * 1000,
+      minRequestInterval: 5 * 60 * 1000,
+      generateEmailSubject: () => 'Reset your RentFlow password',
+      // The token sits after # so browsers never send it to servers or other sites.
+      generateEmailHTML: (
+        args,
+      ) => `<p>Someone asked to reset the password for your RentFlow account.</p>
+<p><a href="${appUrl}/#reset=${args?.token}">Choose a new password</a></p>
+<p>The link works once, for one hour. If this wasn't you, ignore this email.</p>`,
+    },
+  },
   admin: { useAsTitle: 'email' },
   access: {
     admin: () => false,
@@ -70,6 +88,8 @@ export const Users: CollectionConfig = {
     { name: 'assignment', type: 'relationship', relationTo: 'properties', access: server },
     { name: 'disabled', type: 'checkbox', defaultValue: false, access: server },
     { name: 'due', type: 'number', min: 1, max: 28, defaultValue: 5, access: server },
+    // Last day covered by the subscription, as YYYY-MM-DD in Kenyan time.
+    { name: 'paidUntil', type: 'text', access: server },
   ],
   hooks: {
     beforeLogin: [
@@ -86,7 +106,11 @@ export const Users: CollectionConfig = {
           data.manager = req.user?.id ?? null
         }
         const account = { ...originalDoc, ...data }
-        if (account.role === 'caretaker') {
+        const reassigned =
+          operation === 'create' ||
+          account.assignment !== originalDoc.assignment ||
+          account.manager !== originalDoc.manager
+        if (account.role === 'caretaker' && reassigned) {
           if (account.manager !== req.user?.id || !account.assignment)
             throw Error('Invalid manager')
           await req.payload.findByID({

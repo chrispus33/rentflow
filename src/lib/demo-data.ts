@@ -48,7 +48,13 @@ export const payments = Array.from({ length: 17 }, (_, j) =>
             amount: h.rent * fraction,
             method: methods[i % 10 === 7 ? 2 : [1, 4, 6].includes(i % 10) ? 1 : 0],
             ref: `RF${20260 - j}${i + 100}`,
-            day: Math.min(1 + (i % 6), j ? 31 : now.getDate()),
+            date: dateString(
+              new Date(
+                now.getFullYear(),
+                now.getMonth() - j,
+                j ? 1 + (i % 6) : Math.min(1 + (i % 6), now.getDate()),
+              ),
+            ),
           },
         ]
       : []

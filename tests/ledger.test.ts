@@ -20,7 +20,19 @@ function occupied() {
   w.run('Add tenant', { id: 0, name: 'Test Tenant', phone: '', since: date, required: '' })
   return w
 }
-const pay = (ref: string, amount: number) => ({ id: 0, amount, method: 'M-Pesa', ref, date })
+const pay = (ref: string, amount: number) => ({
+  id: 0,
+  amount,
+  method: 'M-Pesa',
+  ref,
+  date,
+  month: date.slice(0, 7),
+})
+/** The month `n` months before this one, as YYYY-MM. */
+const monthsAgo = (n: number) => {
+  const [y, m] = date.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1 - n, 1)).toISOString().slice(0, 7)
+}
 const out = { id: 0, date, reason: 'Relocating', condition: 'Vacant' }
 const charges = { arrears: 0, repairs: 0, water: 0, electricity: 0 }
 
@@ -66,6 +78,36 @@ describe('payments', () => {
     expect(() => run('Record payment', pay('a', 0))).toThrow()
     expect(() => run('Record payment', pay('b', -5))).toThrow()
     expect(() => run('Record payment', { ...pay('c', 5), date: '2999-01-01' })).toThrow()
+  })
+})
+
+describe('late rent', () => {
+  function longStanding() {
+    const w = workspace(),
+      since = monthsAgo(2) + '-01'
+    w.run('Add house', { property: 0, code: 'A01', rent: 10000, date: since })
+    w.run('Add tenant', { id: 0, name: 'Tenant', phone: '', since, required: '' })
+    return w
+  }
+  it('counts a payment made today towards the chosen earlier month', () => {
+    const { s, run } = longStanding()
+    run('Record payment', { ...pay('late', 10000), month: monthsAgo(1) })
+    expect(s.logs[0]).toMatchObject({ m: -1, date })
+    run('Record payment', pay('current', 10000))
+    expect(() => run('Record payment', { ...pay('again', 1), month: monthsAgo(1) })).toThrow(
+      /exceeds/,
+    )
+  })
+  it('rejects months before move-in and future months', () => {
+    const { run } = longStanding()
+    for (const month of [monthsAgo(3), monthsAgo(-1)])
+      expect(() => run('Record payment', { ...pay('x', 100), month })).toThrow(/rent month/)
+  })
+  it('still reads receipts saved before rent months existed', () => {
+    const { s } = longStanding()
+    const old = { id: 0, amount: 5, method: 'Cash', ref: 'OLD', date: monthsAgo(1) + '-05' }
+    replay(s, { id: 0, receipt: old })
+    expect(s.logs[0].m).toBe(-1)
   })
 })
 
